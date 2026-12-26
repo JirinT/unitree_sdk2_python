@@ -40,3 +40,4 @@ dist/
 
 *.onnx
 testing.py
+/.sim-deps/

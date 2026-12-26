@@ -218,7 +218,81 @@ class PolicyRunner:
         self.lowcmd_publisher_.Write(self.low_cmd)
 
 
+def run_cwi():
+    import argparse
+    from cwi_controller import Controls, DT, Student
+
+    parser = argparse.ArgumentParser(description="H1-2 CWI student on loopback DDS")
+    parser.add_argument("policy")
+    parser.add_argument("mode", choices=["simulation"])
+    parser.add_argument("--port", type=int, default=8080)
+    args = parser.parse_args(sys.argv[2:])
+    student = Student(args.policy)
+    controls = Controls(args.port)
+    ChannelFactoryInitialize(1, "lo")
+    publisher = ChannelPublisher("rt/lowcmd", LowCmd_)
+    publisher.Init()
+    subscriber = ChannelSubscriber("rt/lowstate", LowState_)
+    latest = None
+
+    def receive(msg):
+        nonlocal latest
+        latest = (time.monotonic(), msg)
+
+    subscriber.Init(receive, 1)
+    cmd = unitree_hg_msg_dds__LowCmd_()
+    crc = CRC()
+    print("Waiting for H1-2 simulator in CWI startup pose...", flush=True)
+    while latest is None:
+        time.sleep(.01)
+    deadline = infer_at = time.monotonic()
+    active = False
+    try:
+        while True:
+            stamp, state = latest
+            now = time.monotonic()
+            if now - stamp > .1:
+                raise RuntimeError("Lost simulator state")
+            if now >= infer_at:
+                motors = state.motor_state[:27]
+                q = np.array([m.q for m in motors])
+                dq = np.array([m.dq for m in motors])
+                if not active and np.max(np.abs(q - student.home)) > .05:
+                    raise RuntimeError("Restart simulator with CWI_START=1")
+                imu = state.imu_state
+                target = student.step(q, dq, imu.quaternion, imu.gyroscope, *controls.read())
+                cmd.mode_machine = state.mode_machine
+                cmd.mode_pr = Mode.PR
+                for i, motor in enumerate(cmd.motor_cmd[:27]):
+                    motor.mode = 1
+                    motor.q = float(target[i])
+                    motor.kp = float(student.kp[i])
+                    motor.kd = float(student.kd[i])
+                infer_at = max(infer_at + DT, now + DT / 2)
+                if not active:
+                    print("CWI active. Ctrl+C stops commands.", flush=True)
+                active = True
+            cmd.crc = crc.Crc(cmd)
+            publisher.Write(cmd)
+            deadline = max(deadline + CONTROL_DT, time.monotonic())
+            time.sleep(max(0., deadline - time.monotonic()))
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if active:
+            # The simulation bridge holds the last torque between messages.
+            for motor in cmd.motor_cmd[:27]:
+                motor.kp = motor.kd = 0.
+            cmd.crc = crc.Crc(cmd)
+            for _ in range(3):
+                publisher.Write(cmd)
+                time.sleep(.005)
+        controls.server.stop()
+
+
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["cwi"]:
+        sys.exit(run_cwi())
     if len(sys.argv) < 3:
         print("usage: python deploy_policy.py <deploy.yaml> <policy.onnx> [simulation|<iface>]")
         sys.exit(1)

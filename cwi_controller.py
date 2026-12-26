@@ -1,0 +1,125 @@
+"""H1-2 CWI student, independent of the DDS transport."""
+from pathlib import Path
+
+import mujoco as mj
+import numpy as np
+import onnxruntime as ort
+from scipy.spatial.transform import Rotation
+
+from cwi_input import StudentInput
+
+SCENE = Path(__file__).resolve().parents[1] / "unitree_mujoco/unitree_robots/h1_2/scene.xml"
+DT = .02
+
+
+def bounded(v, limit):
+    return v * np.minimum(1., limit / np.maximum(1e-9, np.linalg.norm(v, axis=1, keepdims=True)))
+
+
+def approach(error, velocity, speed, accel):
+    desired = bounded(4 * error, speed)
+    return velocity + bounded(16 * DT * (desired - velocity), accel * DT)
+
+
+class Hands:
+    def __init__(self, data):
+        wrists = [data.body(side + "_wrist_yaw_link") for side in ("left", "right")]
+        self.home = np.array([w.xpos + .08 * w.xmat.reshape(3, 3)[:, 0] for w in wrists])
+        self.rest = Rotation.from_matrix(np.array([w.xmat.reshape(3, 3) for w in wrists]))
+        self.pos, self.rot = self.home.copy(), self.rest
+        self.v, self.omega = np.zeros((2, 2, 3))
+
+    def step(self, offsets):
+        goal = Rotation.from_euler("xyz", offsets[:, 3:], degrees=True) * self.rest
+        self.v = approach(self.home + offsets[:, :3] - self.pos, self.v, .30, 1.2)
+        self.omega = approach((goal * self.rot.inv()).as_rotvec(), self.omega, 1.5, 6.)
+        self.pos += DT * self.v
+        self.rot = Rotation.from_rotvec(DT * self.omega) * self.rot
+        return np.column_stack((self.pos, np.roll(self.rot.as_quat(), 1, axis=1)))
+
+
+class Student:
+    def __init__(self, path):
+        opts = ort.SessionOptions()
+        opts.intra_op_num_threads = 1
+        self.session = ort.InferenceSession(str(path), opts, providers=["CPUExecutionProvider"])
+        inp, = self.session.get_inputs()
+        out, = self.session.get_outputs()
+        meta = self.session.get_modelmeta().custom_metadata_map
+        if (inp.shape[1:] != [369] or out.shape[1:] != [27] or
+                meta.get("observation_names") != "base_ang_vel,projected_gravity,command,joint_pos,joint_vel,actions,hands"):
+            raise ValueError("Expected the H1-2 369-input CWI student ONNX")
+        self.name = inp.name
+        model = mj.MjModel.from_xml_path(str(SCENE))
+        self.data = mj.MjData(model)
+        names = meta["joint_names"].split(",")
+        if model.nu != 27 or names != [model.actuator(i).name for i in range(27)]:
+            raise ValueError("Student and H1-2 simulator motor order differ")
+        self.indices = [model.joint(name).qposadr[0] for name in names]
+
+        def vector(key):
+            v = np.array(meta[key].split(","), dtype=float)
+            if v.shape != (27,) or not np.isfinite(v).all():
+                raise ValueError(key)
+            return v
+
+        self.home = vector("default_joint_pos")
+        self.kp = vector("joint_stiffness")
+        self.kd = vector("joint_damping")
+        # Export metadata rounds action scales to three decimal places.
+        effort = [200, 200, 200, 300, 40, 40] * 2 + [200] + [40, 40, 18, 18, 18, 18, 18] * 2
+        self.scale = .25 * np.array(effort) / self.kp
+        if not np.allclose(self.scale, vector("action_scale"), atol=.00051):
+            raise ValueError("Unexpected action scales")
+        self.data.qpos[:7] = [0, 0, 0, 1, 0, 0, 0]
+        self.adapter = StudentInput()
+        self.last = np.zeros(27)
+        self.hands = None
+
+    def step(self, q, dq, quat, gyro, twist, offsets):
+        if not .95 < np.linalg.norm(quat) < 1.05 or not np.isfinite(np.r_[q, dq, gyro, twist, offsets.ravel()]).all():
+            raise ValueError("Invalid state or command")
+        self.data.qpos[self.indices] = q
+        mj.mj_kinematics(self.data.model, self.data)
+        if self.hands is None:
+            self.hands = Hands(self.data)
+        torso_gravity = Rotation.from_quat(np.roll(quat, -1)).inv().apply([0, 0, -1])
+        gravity = self.data.body("torso_link").xmat.reshape(3, 3) @ torso_gravity
+        if gravity[2] > -.5:
+            raise RuntimeError("Excessive tilt. Restart simulation and controller.")
+        obs = self.adapter(gyro, gravity, q - self.home, dq, self.last, twist, self.hands.step(offsets))
+        self.last = self.session.run(None, {self.name: obs})[0][0]
+        if not np.isfinite(self.last).all():
+            raise ValueError("Invalid student output")
+        return self.home + self.scale * self.last
+
+
+class Controls:
+    def __init__(self, port):
+        import viser
+        self.server = viser.ViserServer(host="127.0.0.1", port=port)
+        gui = self.server.gui
+        self.fields = []
+
+        def slider(label, lo, hi, step=.01):
+            self.fields.append(gui.add_slider(label, min=lo, max=hi, step=step, initial_value=0.))
+
+        with gui.add_folder("Base velocity"):
+            slider("Forward (m/s)", -.5, 1.)
+            slider("Left (m/s)", -.5, .5)
+            slider("Yaw (rad/s)", -1.2, 1.2)
+        for side in ("Left", "Right"):
+            with gui.add_folder(side + " palm offsets from startup"):
+                for axis in ("X forward", "Y left", "Z up"):
+                    slider(axis + " (m)", -.65, .65)
+                for angle in ("Roll", "Pitch", "Yaw"):
+                    slider(angle + " (deg)", -90., 90., 1.)
+
+        @gui.add_button("Zero velocity and return hands").on_click
+        def reset(_):
+            for field in self.fields:
+                field.value = 0.
+
+    def read(self):
+        values = np.array([f.value for f in self.fields])
+        return values[:3], values[3:].reshape(2, 6)
