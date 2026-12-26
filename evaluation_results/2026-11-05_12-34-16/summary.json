@@ -1,0 +1,241 @@
+{
+  "policy": "/home/jiri/Documents/robotics/uni_unitree/unitree_sdk2_python/policy.onnx",
+  "deploy_yaml": "/home/jiri/Documents/robotics/uni_unitree/unitree_sdk2_python/deploy_hand_tracking.yaml",
+  "controller_dt": 0.02,
+  "scenario_duration_s": 116.0,
+  "time_scale": 1.0,
+  "abort_tilt_deg": 60.0,
+  "tilt_grace_s": 0.25,
+  "state_timeout_s": 1.0,
+  "status": "failed",
+  "reason": "Sustained pelvis tilt 91.5 degrees exceeded evaluation threshold",
+  "samples": 13,
+  "note": "Controller-time measurements; no ground-truth base velocity, distance, or height is available from LowState.",
+  "stages": {
+    "stand_baseline": {
+      "samples": 13,
+      "left_error_m": null,
+      "right_error_m": null,
+      "settled_left_error_m": null,
+      "settled_right_error_m": null,
+      "pelvis_tilt_deg": {
+        "mean": 90.37763847417679,
+        "p95": 91.31454307922169,
+        "max": 91.47173658946619
+      },
+      "palm_speed_max_m_s": {
+        "mean": 0.8877466461876737,
+        "p95": 1.311914996293312,
+        "max": 1.3256699524064661
+      },
+      "action_rate_rms_s": {
+        "mean": 8.387417463155893,
+        "p95": 14.967586135864254,
+        "max": 16.87018585205078
+      },
+      "joint_target_rate_rms_rad_s": {
+        "mean": 4.234112478014665,
+        "p95": 7.5345976506174495,
+        "max": 8.660491652239411
+      }
+    },
+    "left_enable": {
+      "samples": 0,
+      "left_error_m": null,
+      "right_error_m": null,
+      "settled_left_error_m": null,
+      "settled_right_error_m": null,
+      "pelvis_tilt_deg": null,
+      "palm_speed_max_m_s": null,
+      "action_rate_rms_s": null,
+      "joint_target_rate_rms_rad_s": null
+    },
+    "left_reach": {
+      "samples": 0,
+      "left_error_m": null,
+      "right_error_m": null,
+      "settled_left_error_m": null,
+      "settled_right_error_m": null,
+      "pelvis_tilt_deg": null,
+      "palm_speed_max_m_s": null,
+      "action_rate_rms_s": null,
+      "joint_target_rate_rms_rad_s": null
+    },
+    "left_return_release": {
+      "samples": 0,
+      "left_error_m": null,
+      "right_error_m": null,
+      "settled_left_error_m": null,
+      "settled_right_error_m": null,
+      "pelvis_tilt_deg": null,
+      "palm_speed_max_m_s": null,
+      "action_rate_rms_s": null,
+      "joint_target_rate_rms_rad_s": null
+    },
+    "right_enable": {
+      "samples": 0,
+      "left_error_m": null,
+      "right_error_m": null,
+      "settled_left_error_m": null,
+      "settled_right_error_m": null,
+      "pelvis_tilt_deg": null,
+      "palm_speed_max_m_s": null,
+      "action_rate_rms_s": null,
+      "joint_target_rate_rms_rad_s": null
+    },
+    "right_reach": {
+      "samples": 0,
+      "left_error_m": null,
+      "right_error_m": null,
+      "settled_left_error_m": null,
+      "settled_right_error_m": null,
+      "pelvis_tilt_deg": null,
+      "palm_speed_max_m_s": null,
+      "action_rate_rms_s": null,
+      "joint_target_rate_rms_rad_s": null
+    },
+    "right_return_release": {
+      "samples": 0,
+      "left_error_m": null,
+      "right_error_m": null,
+      "settled_left_error_m": null,
+      "settled_right_error_m": null,
+      "pelvis_tilt_deg": null,
+      "palm_speed_max_m_s": null,
+      "action_rate_rms_s": null,
+      "joint_target_rate_rms_rad_s": null
+    },
+    "both_enable": {
+      "samples": 0,
+      "left_error_m": null,
+      "right_error_m": null,
+      "settled_left_error_m": null,
+      "settled_right_error_m": null,
+      "pelvis_tilt_deg": null,
+      "palm_speed_max_m_s": null,
+      "action_rate_rms_s": null,
+      "joint_target_rate_rms_rad_s": null
+    },
+    "both_reach": {
+      "samples": 0,
+      "left_error_m": null,
+      "right_error_m": null,
+      "settled_left_error_m": null,
+      "settled_right_error_m": null,
+      "pelvis_tilt_deg": null,
+      "palm_speed_max_m_s": null,
+      "action_rate_rms_s": null,
+      "joint_target_rate_rms_rad_s": null
+    },
+    "walk_forward": {
+      "samples": 0,
+      "left_error_m": null,
+      "right_error_m": null,
+      "settled_left_error_m": null,
+      "settled_right_error_m": null,
+      "pelvis_tilt_deg": null,
+      "palm_speed_max_m_s": null,
+      "action_rate_rms_s": null,
+      "joint_target_rate_rms_rad_s": null
+    },
+    "walk_asymmetric_hands": {
+      "samples": 0,
+      "left_error_m": null,
+      "right_error_m": null,
+      "settled_left_error_m": null,
+      "settled_right_error_m": null,
+      "pelvis_tilt_deg": null,
+      "palm_speed_max_m_s": null,
+      "action_rate_rms_s": null,
+      "joint_target_rate_rms_rad_s": null
+    },
+    "strafe_left": {
+      "samples": 0,
+      "left_error_m": null,
+      "right_error_m": null,
+      "settled_left_error_m": null,
+      "settled_right_error_m": null,
+      "pelvis_tilt_deg": null,
+      "palm_speed_max_m_s": null,
+      "action_rate_rms_s": null,
+      "joint_target_rate_rms_rad_s": null
+    },
+    "strafe_right": {
+      "samples": 0,
+      "left_error_m": null,
+      "right_error_m": null,
+      "settled_left_error_m": null,
+      "settled_right_error_m": null,
+      "pelvis_tilt_deg": null,
+      "palm_speed_max_m_s": null,
+      "action_rate_rms_s": null,
+      "joint_target_rate_rms_rad_s": null
+    },
+    "turn_left": {
+      "samples": 0,
+      "left_error_m": null,
+      "right_error_m": null,
+      "settled_left_error_m": null,
+      "settled_right_error_m": null,
+      "pelvis_tilt_deg": null,
+      "palm_speed_max_m_s": null,
+      "action_rate_rms_s": null,
+      "joint_target_rate_rms_rad_s": null
+    },
+    "turn_right": {
+      "samples": 0,
+      "left_error_m": null,
+      "right_error_m": null,
+      "settled_left_error_m": null,
+      "settled_right_error_m": null,
+      "pelvis_tilt_deg": null,
+      "palm_speed_max_m_s": null,
+      "action_rate_rms_s": null,
+      "joint_target_rate_rms_rad_s": null
+    },
+    "walk_backward": {
+      "samples": 0,
+      "left_error_m": null,
+      "right_error_m": null,
+      "settled_left_error_m": null,
+      "settled_right_error_m": null,
+      "pelvis_tilt_deg": null,
+      "palm_speed_max_m_s": null,
+      "action_rate_rms_s": null,
+      "joint_target_rate_rms_rad_s": null
+    },
+    "stop_and_center": {
+      "samples": 0,
+      "left_error_m": null,
+      "right_error_m": null,
+      "settled_left_error_m": null,
+      "settled_right_error_m": null,
+      "pelvis_tilt_deg": null,
+      "palm_speed_max_m_s": null,
+      "action_rate_rms_s": null,
+      "joint_target_rate_rms_rad_s": null
+    },
+    "both_return_release": {
+      "samples": 0,
+      "left_error_m": null,
+      "right_error_m": null,
+      "settled_left_error_m": null,
+      "settled_right_error_m": null,
+      "pelvis_tilt_deg": null,
+      "palm_speed_max_m_s": null,
+      "action_rate_rms_s": null,
+      "joint_target_rate_rms_rad_s": null
+    },
+    "stand_finish": {
+      "samples": 0,
+      "left_error_m": null,
+      "right_error_m": null,
+      "settled_left_error_m": null,
+      "settled_right_error_m": null,
+      "pelvis_tilt_deg": null,
+      "palm_speed_max_m_s": null,
+      "action_rate_rms_s": null,
+      "joint_target_rate_rms_rad_s": null
+    }
+  }
+}
