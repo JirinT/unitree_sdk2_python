@@ -261,6 +261,25 @@ def check_start(state, student):
     return q
 
 
+def confirm_cwi_start(controls):
+    server = controls.server
+    while not controls.stop.is_set():
+        if not server.get_clients():
+            controls.status.value = "Waiting for control panel"
+            print(f"Waiting for Viser. Open http://127.0.0.1:{server.get_port()}/ "
+                  "and keep the tab open.", flush=True)
+            while not server.get_clients():
+                if controls.stop.wait(.1):
+                    return False
+        controls.status.value = "Awaiting terminal confirmation"
+        if input("Type ARM H1-2 to proceed: ").strip() != "ARM H1-2":
+            return False
+        if server.get_clients():
+            return not controls.stop.is_set()
+        print("Panel disconnected. Reconnect and confirm again.", flush=True)
+    return False
+
+
 def run_cwi():
     import argparse
     import socket
@@ -339,16 +358,13 @@ def run_cwi():
             raise RuntimeError("Pair CWI_START=ramp with simulation --rehearse, or CWI_START=1 with simulation")
         if supported:
             check_start(state, student)
-            controls.status.value = "Awaiting terminal confirmation"
             if hardware:
                 print(f"HARDWARE on {args.interface}. Secure H1-2 on external support with emergency stop ready.")
             else:
                 print("SIMULATION on loopback. Virtual pelvis support releases at policy handover.")
             print(f"Arming starts the {args.ramp_seconds:g} s home ramp and automatic policy handover.")
-            if input("Type ARM H1-2 to proceed: ").strip() != "ARM H1-2":
+            if not confirm_cwi_start(controls):
                 return
-            if not controls.server.get_clients() or controls.stop.is_set():
-                raise RuntimeError("Open the control panel before arming")
             check_start(fresh(time.monotonic()), student)
             if hardware:
                 release_balance(controls)
