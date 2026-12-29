@@ -119,7 +119,7 @@ class Student:
 
 
 class Controls:
-    def __init__(self, port, hardware=False):
+    def __init__(self, port, hardware=False, rehearse=False):
         import viser
         self.server = viser.ViserServer(host="127.0.0.1", port=port)
         gui = self.server.gui
@@ -130,6 +130,23 @@ class Controls:
         self.stop = Event()
         self.status = gui.add_text("Controller", initial_value="Waiting for state", disabled=True)
         self.enabled = not hardware
+        self.lower = Event()
+        self.start_policy = Event()
+        if rehearse:
+            self.lower_button = gui.add_button("Lower simulated robot", disabled=True)
+
+            @self.lower_button.on_click
+            def lower(_):
+                if not self.lower_button.disabled:
+                    self.lower.set()
+
+        if hardware:
+            self.start_button = gui.add_button("Start policy (feet on ground)", disabled=True)
+
+            @self.start_button.on_click
+            def start(_):
+                if not self.start_button.disabled:
+                    self.start_policy.set()
 
         @gui.add_button("Stop controller (drops support)").on_click
         def stop(_):
@@ -146,6 +163,7 @@ class Controls:
         @self.server.on_client_disconnect
         def disconnect(_):
             if not self.server.get_clients():
+                self.start_policy.clear()
                 self.reset()
 
         def slider(label, lo, hi, step=.01):

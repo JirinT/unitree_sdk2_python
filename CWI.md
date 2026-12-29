@@ -29,7 +29,13 @@ POLICY=policy.onnx
 python deploy_policy.py cwi "$POLICY" simulation --rehearse --ramp-seconds 4 --port 8080
 ```
 
-Open Viser and type `ARM H1-2` at the controller prompt. The rehearsal uses loopback DDS, valid CRCs and the same startup routine as hardware. Virtual support releases on the first policy command. The simulator has no MotionSwitcher service. The ramp uses wall time, so the viewer may show less elapsed physics time. Restart both processes between trials.
+Open Viser and type `ARM H1-2` at the controller prompt. The robot ramps to home while hanging, then holds there until you intervene.
+
+1. Click **Lower simulated robot**. The virtual support descends at 5 cm/s until both feet touch the floor.
+2. Verify the stance. After both feet contact the floor and the joints settle for half a second, **Start policy (feet on ground)** becomes available.
+3. Click it when ready. Virtual support releases with the first policy command. Walking and palm controls start at zero.
+
+The rehearsal uses loopback DDS and the shared startup routine. The simulator has no MotionSwitcher service. The ramp uses wall time. Restart both processes between trials.
 
 For immediate playback use `CWI_START=1` and omit `--rehearse`. This uses the raw policy PD targets. Rehearsal and hardware bound position commands to joint travel and add the missing PD effort as feedforward torque. The correction fades over the final 0.05 rad toward a stop and uses the torque headroom estimated from the latest state and XML limits. Actual hardware effort depends on motor feedback and firmware.
 
@@ -57,6 +63,8 @@ Use the Unitree student export in the SDK directory and the actual robot Etherne
 python deploy_policy.py cwi policy.onnx hardware --interface <ethernet-device> --ramp-seconds 4
 ```
 
-Verify the 27-motor H1-2 PR mapping and torso IMU against the physical robot. Keep it upright with independent fall support and an operator at the physical emergency stop. Open the Viser panel before typing `ARM H1-2` in the terminal. This releases built-in balance. The controller interpolates from measured angles to the ONNX home pose over 3–5 seconds with upright gravity compensation, then allows up to two seconds to settle within 0.10 rad per joint and below 1 rad/s. Policy control begins automatically with zero commands. The actor runs at a nominal 50 Hz and PD commands publish at 500 Hz.
+Verify the 27-motor H1-2 PR mapping and torso IMU against the physical robot. Keep it upright with independent fall support and an operator at the physical emergency stop. Open Viser before typing `ARM H1-2` in the terminal. This releases built-in balance and ramps to the ONNX home pose over 3–5 seconds with upright gravity compensation. The controller continues sending home targets while you lower the suspension manually.
+
+Hardware relies on the operator to confirm floor contact. The start button can become available while hanging once all joints stay within 0.10 rad of home and below 1 rad/s for half a second. Verify both feet are planted and the robot is upright before clicking **Start policy (feet on ground)**. The policy begins with zero commands. The actor runs at a nominal 50 Hz and PD commands publish at 500 Hz.
 
 Use **Zero base velocity** to stop walking while keeping policy control. The controller stop button, Ctrl+C and detected faults during control request approximately 200 ms of damping and exit. The robot can collapse. Built-in balance needs separate restoration. A process crash or broken link can prevent damping commands from arriving. The supported startup has been tested in MuJoCo over loopback DDS. Physical operation is unverified.

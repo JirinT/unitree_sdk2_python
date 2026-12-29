@@ -318,7 +318,7 @@ def run_cwi():
         ChannelFactoryInitialize(0, args.interface)
     else:
         ChannelFactoryInitialize(1, "lo")
-    controls = Controls(args.port, supported)
+    controls = Controls(args.port, supported, args.rehearse)
     publisher = ChannelPublisher("rt/lowcmd", LowCmd_)
     publisher.Init()
     subscriber = ChannelSubscriber("rt/lowstate", LowState_)
@@ -362,7 +362,7 @@ def run_cwi():
                 print(f"HARDWARE on {args.interface}. Secure H1-2 on external support with emergency stop ready.")
             else:
                 print("SIMULATION on loopback. Virtual pelvis support releases at policy handover.")
-            print(f"Arming starts the {args.ramp_seconds:g} s home ramp and automatic policy handover.")
+            print(f"Arming starts the {args.ramp_seconds:g} s ramp, followed by a manual hold.")
             if not confirm_cwi_start(controls):
                 return
             check_start(fresh(time.monotonic()), student)
@@ -378,7 +378,9 @@ def run_cwi():
 
         cmd.mode_machine = state.mode_machine
         begin = deadline = infer_at = time.monotonic()
-        ramping = supported
+        waiting_for_start = supported
+        holding = False
+        ready_since = None
         active = False
         while not controls.stop.is_set():
             stamp, state = latest
@@ -387,10 +389,8 @@ def run_cwi():
                 raise RuntimeError("Stale state or control deadline missed")
             if supported and state.mode_machine != cmd.mode_machine:
                 raise RuntimeError("Robot mode changed")
-            if ramping:
+            if waiting_for_start:
                 elapsed = now - begin
-                if not controls.server.get_clients():
-                    raise RuntimeError("Control panel disconnected during startup")
                 phase = min(1., elapsed / args.ramp_seconds)
                 blend = phase**3 * (10 - 15*phase + 6*phase**2)
                 target = start + blend * (student.home - start)
@@ -402,15 +402,39 @@ def run_cwi():
                 q, dq, imu = measured(state)
                 if quat_rotate_inverse(np.array(imu.quaternion), np.array([0., 0., -1.]))[2] > -.87:
                     raise RuntimeError("Excessive tilt during startup")
-                if phase == 1.:
-                    if np.max(np.abs(q - student.home)) < .1 and np.max(np.abs(dq)) < 1.:
-                        ramping = False
-                        for motor in cmd.motor_cmd[:27]:
-                            motor.tau = 0.
+                if phase == 1. and not holding:
+                    holding = True
+                    if args.rehearse:
+                        controls.lower_button.disabled = False
+                    print("Holding home. Lower the robot, then click Start policy in Viser.", flush=True)
+                settled = np.max(np.abs(q - student.home)) < .1 and np.max(np.abs(dq)) < 1.
+                if holding:
+                    grounded = not args.rehearse or (controls.lower.is_set() and state.reserve[2] == 1)
+                    if args.rehearse and controls.lower.is_set():
+                        cmd.reserve[2] = 1
+                        controls.lower_button.disabled = True
+                    if grounded and settled and controls.server.get_clients():
+                        if ready_since is None:
+                            ready_since = now
+                    else:
+                        ready_since = None
+                    ready = ready_since is not None and now - ready_since >= .5
+                    if not ready:
+                        controls.start_policy.clear()
+                    controls.start_button.disabled = not ready
+                    if ready:
+                        status = "Holding home. Verify both feet are planted, then start policy"
+                    elif args.rehearse and not grounded:
+                        status = "Lowering to floor" if controls.lower.is_set() else "Holding home. Click Lower simulated robot"
+                    else:
+                        status = "Holding home. Waiting for stable pose"
+                    if controls.status.value != status:
+                        controls.status.value = status
+                    if ready and controls.start_policy.is_set():
+                        controls.start_button.disabled = True
+                        waiting_for_start = False
                         infer_at = now
-                    elif elapsed > args.ramp_seconds + 2.:
-                        raise RuntimeError(f"Failed to settle at home. Max error {max(abs(q-student.home)):.3f} rad, max speed {max(abs(dq)):.3f} rad/s")
-            if not ramping and now >= infer_at:
+            if not waiting_for_start and now >= infer_at:
                 q, dq, imu = measured(state)
                 desired = student.step(q, dq, imu.quaternion, imu.gyroscope, *controls.read())
                 target = desired
