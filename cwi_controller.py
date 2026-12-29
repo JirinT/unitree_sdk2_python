@@ -1,5 +1,6 @@
 """H1-2 CWI student, independent of the DDS transport."""
 from pathlib import Path
+from threading import Event, RLock
 
 import mujoco as mj
 import numpy as np
@@ -56,6 +57,7 @@ class Student:
         if model.nu != 27 or names != [model.actuator(i).name for i in range(27)]:
             raise ValueError("Student and H1-2 simulator motor order differ")
         self.indices = [model.joint(name).qposadr[0] for name in names]
+        self.limits = model.jnt_range[model.actuator_trnid[:, 0]].T
 
         def vector(key):
             v = np.array(meta[key].split(","), dtype=float)
@@ -76,6 +78,12 @@ class Student:
         self.last = np.zeros(27)
         self.hands = None
 
+    def home_gravity(self, target):
+        """Static inverse dynamics along the upright, externally supported ramp."""
+        self.data.qpos[self.indices] = target
+        mj.mj_forward(self.data.model, self.data)
+        return self.data.qfrc_bias[6:].copy()
+
     def step(self, q, dq, quat, gyro, twist, offsets):
         if not .95 < np.linalg.norm(quat) < 1.05 or not np.isfinite(np.r_[q, dq, gyro, twist, offsets.ravel()]).all():
             raise ValueError("Invalid state or command")
@@ -86,7 +94,7 @@ class Student:
         torso_gravity = Rotation.from_quat(np.roll(quat, -1)).inv().apply([0, 0, -1])
         gravity = self.data.body("torso_link").xmat.reshape(3, 3) @ torso_gravity
         if gravity[2] > -.5:
-            raise RuntimeError("Excessive tilt. Restart simulation and controller.")
+            raise RuntimeError("Excessive tilt")
         obs = self.adapter(gyro, gravity, q - self.home, dq, self.last, twist, self.hands.step(offsets))
         self.last = self.session.run(None, {self.name: obs})[0][0]
         if not np.isfinite(self.last).all():
@@ -95,14 +103,54 @@ class Student:
 
 
 class Controls:
-    def __init__(self, port):
+    def __init__(self, port, hardware=False):
         import viser
         self.server = viser.ViserServer(host="127.0.0.1", port=port)
         gui = self.server.gui
         self.fields = []
+        self.numbers = []
+        self.values = np.zeros(15)
+        self.lock = RLock()
+        self.stop = Event()
+        self.status = gui.add_text("Controller", initial_value="Waiting for state", disabled=True)
+        self.enabled = not hardware
+
+        @gui.add_button("Stop controller (drops support)").on_click
+        def stop(_):
+            self.stop.set()
+
+        @gui.add_button("Zero base velocity").on_click
+        def stand(_):
+            self.reset(3)
+
+        @gui.add_button("Zero velocity and return hands").on_click
+        def reset(_):
+            self.reset()
+
+        @self.server.on_client_disconnect
+        def disconnect(_):
+            if not self.server.get_clients():
+                self.reset()
 
         def slider(label, lo, hi, step=.01):
-            self.fields.append(gui.add_slider(label, min=lo, max=hi, step=step, initial_value=0.))
+            options = dict(min=lo, max=hi, step=step, initial_value=0., disabled=hardware)
+            bar = gui.add_slider(label, **options)
+            number = gui.add_number(label + " value", **options)
+            index = len(self.fields)
+            self.fields.append(bar)
+            self.numbers.append(number)
+
+            @bar.on_update
+            @number.on_update
+            def sync(event):
+                if event.client is None:
+                    return
+                with self.lock:
+                    value = float(event.target.value)
+                    if not self.enabled or not np.isfinite(value):
+                        value = 0.
+                    self.values[index] = min(hi, max(lo, value))
+                    bar.value = number.value = float(self.values[index])
 
         with gui.add_folder("Base velocity"):
             slider("Forward (m/s)", -.5, 1.)
@@ -115,11 +163,23 @@ class Controls:
                 for angle in ("Roll", "Pitch", "Yaw"):
                     slider(angle + " (deg)", -90., 90., 1.)
 
-        @gui.add_button("Zero velocity and return hands").on_click
-        def reset(_):
-            for field in self.fields:
-                field.value = 0.
+    def reset(self, count=15):
+        with self.lock:
+            self.values[:count] = 0.
+            for bar, number in zip(self.fields[:count], self.numbers[:count]):
+                bar.value = number.value = 0.
+
+    def activate(self):
+        with self.lock:
+            self.reset()
+            self.enabled = True
+            for field in self.fields + self.numbers:
+                field.disabled = False
+            self.status.value = "Policy active"
 
     def read(self):
-        values = np.array([f.value for f in self.fields])
+        with self.lock:
+            values = self.values.copy()
+            if not self.enabled or not self.server.get_clients():
+                values.fill(0.)
         return values[:3], values[3:].reshape(2, 6)

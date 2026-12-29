@@ -18,6 +18,8 @@ from unitree_sdk2py.comm.motion_switcher.motion_switcher_client import MotionSwi
 H1_2_NUM_MOTOR = 27
 CONTROL_DT = 0.002        # 500 Hz control / PD send rate
 RAMP_DURATION = 4.0       # s, power-on pose -> default pose
+# Loopback only. The simulator advertises its virtual support in LowState.
+CWI_SUPPORT = 0x435749
 
 
 class Mode:
@@ -218,75 +220,217 @@ class PolicyRunner:
         self.lowcmd_publisher_.Write(self.low_cmd)
 
 
+def release_balance(controls):
+    switcher = MotionSwitcherClient()
+    switcher.SetTimeout(3.)
+    switcher.Init()
+    for attempt in range(11):
+        code, result = switcher.CheckMode()
+        if code or not isinstance(result, dict) or "name" not in result:
+            raise RuntimeError(f"CheckMode failed ({code})")
+        if result["name"] == "":
+            return switcher
+        if controls.stop.is_set():
+            raise RuntimeError("Cancelled")
+        if attempt == 0:
+            code, _ = switcher.ReleaseMode()
+            if code:
+                raise RuntimeError(f"ReleaseMode failed ({code})")
+        time.sleep(.1)
+    raise RuntimeError("Built-in controller is still active")
+
+
+def measured(state):
+    motors = state.motor_state[:H1_2_NUM_MOTOR]
+    q = np.array([m.q for m in motors])
+    dq = np.array([m.dq for m in motors])
+    imu = state.imu_state
+    if not np.isfinite(np.r_[q, dq, imu.gyroscope]).all() or not .95 < np.linalg.norm(imu.quaternion) < 1.05:
+        raise RuntimeError("Invalid motor or IMU state")
+    return q, dq, imu
+
+
+def check_start(state, student):
+    q, dq, imu = measured(state)
+    gravity = quat_rotate_inverse(np.array(imu.quaternion), np.array([0., 0., -1.]))
+    if gravity[2] > -.94 or np.max(np.abs(dq)) > 1.:
+        raise RuntimeError("Start upright and stationary with external support")
+    lo, hi = student.limits
+    if np.any(q < lo - .05) or np.any(q > hi + .05):
+        raise RuntimeError("Measured joint outside H1-2 range")
+    return q
+
+
 def run_cwi():
     import argparse
+    import socket
     from cwi_controller import Controls, DT, Student
 
-    parser = argparse.ArgumentParser(description="H1-2 CWI student on loopback DDS")
+    parser = argparse.ArgumentParser(description="H1-2 CWI student")
     parser.add_argument("policy")
-    parser.add_argument("mode", choices=["simulation"])
+    parser.add_argument("mode", choices=["simulation", "hardware"])
+    parser.add_argument("--interface", help="Physical robot Ethernet interface")
     parser.add_argument("--port", type=int, default=8080)
+    parser.add_argument("--ramp-seconds", type=float, default=RAMP_DURATION)
+    parser.add_argument("--rehearse", action="store_true",
+                        help="Exercise supported hardware startup with CWI_START=ramp in MuJoCo")
     args = parser.parse_args(sys.argv[2:])
+    hardware = args.mode == "hardware"
+    if hardware and args.rehearse:
+        parser.error("--rehearse requires simulation")
+    supported = hardware or args.rehearse
+    if not 3 <= args.ramp_seconds <= 5:
+        parser.error("Choose a ramp between 3 and 5 seconds")
+    if hardware:
+        if not args.interface or args.interface == "lo" or args.interface not in dict(socket.if_nameindex()).values():
+            parser.error("Hardware requires --interface with a physical Ethernet device")
+    elif args.interface:
+        parser.error("Simulation uses lo")
     student = Student(args.policy)
-    controls = Controls(args.port)
-    ChannelFactoryInitialize(1, "lo")
+    if supported:
+        meta = student.session.get_modelmeta().custom_metadata_map
+        if meta.get("deployment_profile") != "unitree_mujoco_h1_2_v1":
+            parser.error("Expected a Unitree H1-2 deployment export")
+        if np.any(student.kp <= 0) or np.any(student.kd <= 0):
+            parser.error("Invalid PD gains")
+        # Warm up inference before releasing the built-in controller.
+        student.session.run(None, {student.name: np.zeros((1, 369), dtype=np.float32)})
+    if hardware:
+        ChannelFactoryInitialize(0, args.interface)
+    else:
+        ChannelFactoryInitialize(1, "lo")
+    controls = Controls(args.port, supported)
     publisher = ChannelPublisher("rt/lowcmd", LowCmd_)
     publisher.Init()
     subscriber = ChannelSubscriber("rt/lowstate", LowState_)
     latest = None
+    crc = CRC()
 
     def receive(msg):
         nonlocal latest
+        if hardware or (args.rehearse and msg.reserve[0] == CWI_SUPPORT):
+            if latest is not None and msg.tick == latest[1].tick:
+                return
+            if crc.Crc(msg) != msg.crc:
+                return
         latest = (time.monotonic(), msg)
 
     subscriber.Init(receive, 1)
     cmd = unitree_hg_msg_dds__LowCmd_()
-    crc = CRC()
-    print("Waiting for H1-2 simulator in CWI startup pose...", flush=True)
-    while latest is None:
-        time.sleep(.01)
-    deadline = infer_at = time.monotonic()
-    active = False
+    cmd.mode_pr = Mode.PR
+    for i, motor in enumerate(cmd.motor_cmd[:27]):
+        motor.mode = 1
+        motor.kp = float(student.kp[i])
+        motor.kd = float(student.kd[i])
+
+    def fresh(after):
+        until = time.monotonic() + 10.
+        while latest is None or latest[0] <= after:
+            if controls.stop.is_set() or time.monotonic() > until:
+                raise RuntimeError("Cancelled or timed out waiting for valid LowState")
+            time.sleep(.002)
+        return latest[1]
+
+    sending = False
     try:
-        while True:
+        print("Waiting for H1-2 state...", flush=True)
+        state = fresh(time.monotonic())
+        if not hardware and (state.reserve[0] == CWI_SUPPORT) != args.rehearse:
+            raise RuntimeError("Pair CWI_START=ramp with simulation --rehearse, or CWI_START=1 with simulation")
+        if supported:
+            check_start(state, student)
+            controls.status.value = "Awaiting terminal confirmation"
+            if hardware:
+                print(f"HARDWARE on {args.interface}. Secure H1-2 on external support with emergency stop ready.")
+            else:
+                print("SIMULATION on loopback. Virtual pelvis support releases at policy handover.")
+            print(f"Arming starts the {args.ramp_seconds:g} s home ramp and automatic policy handover.")
+            if input("Type ARM H1-2 to proceed: ").strip() != "ARM H1-2":
+                return
+            if not controls.server.get_clients() or controls.stop.is_set():
+                raise RuntimeError("Open the control panel before arming")
+            check_start(fresh(time.monotonic()), student)
+            if hardware:
+                release_balance(controls)
+            else:
+                cmd.reserve[0] = CWI_SUPPORT
+            state = fresh(time.monotonic())
+            start = check_start(state, student)
+            controls.status.value = "Moving to policy home"
+        elif np.max(np.abs(measured(state)[0] - student.home)) > .05:
+            raise RuntimeError("Restart simulator with CWI_START=1")
+
+        cmd.mode_machine = state.mode_machine
+        begin = deadline = infer_at = time.monotonic()
+        ramping = supported
+        active = False
+        while not controls.stop.is_set():
             stamp, state = latest
             now = time.monotonic()
-            if now - stamp > .1:
-                raise RuntimeError("Lost simulator state")
-            if now >= infer_at:
-                motors = state.motor_state[:27]
-                q = np.array([m.q for m in motors])
-                dq = np.array([m.dq for m in motors])
-                if not active and np.max(np.abs(q - student.home)) > .05:
-                    raise RuntimeError("Restart simulator with CWI_START=1")
-                imu = state.imu_state
+            if now - stamp > .1 or now - deadline > .1:
+                raise RuntimeError("Stale state or control deadline missed")
+            if supported and state.mode_machine != cmd.mode_machine:
+                raise RuntimeError("Robot mode changed")
+            if ramping:
+                elapsed = now - begin
+                if not controls.server.get_clients():
+                    raise RuntimeError("Control panel disconnected during startup")
+                phase = min(1., elapsed / args.ramp_seconds)
+                blend = phase**3 * (10 - 15*phase + 6*phase**2)
+                target = start + blend * (student.home - start)
+                gravity = student.home_gravity(target) * min(1., elapsed / .5)
+                if not np.isfinite(gravity).all():
+                    raise RuntimeError("Invalid startup gravity compensation")
+                for motor, torque in zip(cmd.motor_cmd, gravity):
+                    motor.tau = float(torque)
+                q, dq, imu = measured(state)
+                if quat_rotate_inverse(np.array(imu.quaternion), np.array([0., 0., -1.]))[2] > -.87:
+                    raise RuntimeError("Excessive tilt during startup")
+                if phase == 1.:
+                    if np.max(np.abs(q - student.home)) < .1 and np.max(np.abs(dq)) < 1.:
+                        ramping = False
+                        for motor in cmd.motor_cmd[:27]:
+                            motor.tau = 0.
+                        infer_at = now
+                    elif elapsed > args.ramp_seconds + 2.:
+                        raise RuntimeError(f"Failed to settle at home. Max error {max(abs(q-student.home)):.3f} rad, max speed {max(abs(dq)):.3f} rad/s")
+            if not ramping and now >= infer_at:
+                q, dq, imu = measured(state)
                 target = student.step(q, dq, imu.quaternion, imu.gyroscope, *controls.read())
-                cmd.mode_machine = state.mode_machine
-                cmd.mode_pr = Mode.PR
-                for i, motor in enumerate(cmd.motor_cmd[:27]):
-                    motor.mode = 1
-                    motor.q = float(target[i])
-                    motor.kp = float(student.kp[i])
-                    motor.kd = float(student.kd[i])
+                if supported:
+                    target = np.clip(target, *student.limits)
                 infer_at = max(infer_at + DT, now + DT / 2)
                 if not active:
-                    print("CWI active. Ctrl+C stops commands.", flush=True)
+                    if args.rehearse:
+                        cmd.reserve[1] = 1  # Release on receipt of the first policy target.
+                    controls.activate()
+                    print("CWI active. Ctrl+C stops control.", flush=True)
                 active = True
+            if controls.stop.is_set():
+                break
+            if not np.isfinite(target).all() or time.monotonic() - stamp > .1:
+                raise RuntimeError("Invalid target or stale state")
+            for motor, position in zip(cmd.motor_cmd, target):
+                motor.q = float(position)
             cmd.crc = crc.Crc(cmd)
-            publisher.Write(cmd)
+            sending = True
+            if not publisher.Write(cmd):
+                raise RuntimeError("LowCmd publication failed")
             deadline = max(deadline + CONTROL_DT, time.monotonic())
             time.sleep(max(0., deadline - time.monotonic()))
     except KeyboardInterrupt:
         pass
     finally:
-        if active:
-            # The simulation bridge holds the last torque between messages.
+        if sending:
             for motor in cmd.motor_cmd[:27]:
-                motor.kp = motor.kd = 0.
+                motor.kp = 0.
+                motor.tau = 0.
+                if not supported:
+                    motor.kd = 0.
             cmd.crc = crc.Crc(cmd)
-            for _ in range(3):
+            for _ in range(100 if supported else 3):
                 publisher.Write(cmd)
-                time.sleep(.005)
+                time.sleep(CONTROL_DT)
         controls.server.stop()
 
 
