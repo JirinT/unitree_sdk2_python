@@ -280,8 +280,64 @@ def confirm_cwi_start(controls):
     return False
 
 
+class HomeReadiness:
+    """Keep transient blockers visible even when the next state looks normal."""
+    SPEED = 1.
+    DURATION = .5
+
+    def __init__(self, names, controls):
+        self.names = names
+        self.controls = controls
+        self.since = None
+        self.last_block = ""
+        self.next_display = self.next_log = 0.
+        self.ready = False
+
+    def update(self, now, error, speed, ground_wait):
+        panel = self.controls
+        i, j = int(error.argmax()), int(speed.argmax())
+        blockers = []
+        if not panel.server.get_clients():
+            blockers.append("Reconnect Viser")
+        if ground_wait:
+            blockers.append(ground_wait)
+        if speed[j] >= self.SPEED:
+            blockers.append(f"{self.names[j]} speed {speed[j]:.3f} rad/s (need < {self.SPEED})")
+        if blockers:
+            self.since = None
+            self.last_block = ", ".join(blockers)
+        elif self.since is None:
+            self.since = now
+        stable = 0. if self.since is None else now - self.since
+        ready = stable >= self.DURATION
+        if not ready:
+            panel.start_policy.clear()
+        changed = ready != self.ready
+        if changed:
+            panel.start_button.disabled = not ready
+            self.ready = ready
+        if changed or now >= self.next_display:
+            if ready:
+                status = (f"Ready. Check stance and feet. Largest home offset: "
+                          f"{self.names[i]} {error[i]:.3f} rad")
+            elif blockers:
+                status = self.last_block
+            else:
+                status = f"Stable for {stable:.2f} / {self.DURATION:.2f} s"
+                if self.last_block:
+                    status += f" | Last reset: {self.last_block}"
+            panel.status.value = status
+            self.next_display = now + .2
+            if changed or (not ready and now >= self.next_log):
+                print(f"[HOLD] {status}", flush=True)
+                self.next_log = now + 2.
+        return ready
+
+
 def run_cwi():
     import argparse
+    import os
+    import select
     import socket
     from cwi_controller import Controls, DT, Student
 
@@ -380,7 +436,9 @@ def run_cwi():
         begin = deadline = infer_at = time.monotonic()
         waiting_for_start = supported
         holding = False
-        ready_since = None
+        if supported:
+            readiness = HomeReadiness(meta["joint_names"].split(","), controls)
+        terminal = sys.stdin if supported and sys.stdin.isatty() else None
         active = False
         while not controls.stop.is_set():
             stamp, state = latest
@@ -406,34 +464,30 @@ def run_cwi():
                     holding = True
                     if args.rehearse:
                         controls.lower_button.disabled = False
-                    print("Holding home. Lower the robot, then click Start policy in Viser.", flush=True)
-                settled = np.max(np.abs(q - student.home)) < .1 and np.max(np.abs(dq)) < 1.
+                    print("Holding home. Once grounded and ready, click Start policy in Viser"
+                          " or type START POLICY in this terminal.", flush=True)
                 if holding:
-                    grounded = not args.rehearse or (controls.lower.is_set() and state.reserve[2] == 1)
+                    ground_wait = ""
                     if args.rehearse and controls.lower.is_set():
                         cmd.reserve[2] = 1
                         controls.lower_button.disabled = True
-                    if grounded and settled and controls.server.get_clients():
-                        if ready_since is None:
-                            ready_since = now
-                    else:
-                        ready_since = None
-                    ready = ready_since is not None and now - ready_since >= .5
-                    if not ready:
-                        controls.start_policy.clear()
-                    controls.start_button.disabled = not ready
-                    if ready:
-                        status = "Holding home. Verify both feet are planted, then start policy"
-                    elif args.rehearse and not grounded:
-                        status = "Lowering to floor" if controls.lower.is_set() else "Holding home. Click Lower simulated robot"
-                    else:
-                        status = "Holding home. Waiting for stable pose"
-                    if controls.status.value != status:
-                        controls.status.value = status
-                    if ready and controls.start_policy.is_set():
-                        controls.start_button.disabled = True
-                        waiting_for_start = False
-                        infer_at = now
+                        if state.reserve[2] != 1:
+                            ground_wait = "Lowering to floor"
+                    elif args.rehearse:
+                        ground_wait = "Click Lower simulated robot"
+                    ready = readiness.update(now, abs(q - student.home), abs(dq), ground_wait)
+            if waiting_for_start and terminal is not None and select.select([terminal], [], [], 0)[0]:
+                line = os.read(terminal.fileno(), 256)
+                if not line:
+                    terminal = None
+                elif holding and ready and line == b"START POLICY\n":
+                    controls.start_policy.set()
+                else:
+                    print("[HOLD] Ignored. Type START POLICY only when ready.", flush=True)
+            if waiting_for_start and holding and ready and controls.start_policy.is_set():
+                controls.start_button.disabled = True
+                waiting_for_start = False
+                infer_at = now
             if not waiting_for_start and now >= infer_at:
                 q, dq, imu = measured(state)
                 desired = student.step(q, dq, imu.quaternion, imu.gyroscope, *controls.read())
