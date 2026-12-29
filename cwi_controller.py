@@ -58,6 +58,7 @@ class Student:
             raise ValueError("Student and H1-2 simulator motor order differ")
         self.indices = [model.joint(name).qposadr[0] for name in names]
         self.limits = model.jnt_range[model.actuator_trnid[:, 0]].T
+        self.torque_limits = model.actuator_ctrlrange.T
 
         def vector(key):
             v = np.array(meta[key].split(","), dtype=float)
@@ -77,6 +78,21 @@ class Student:
         self.adapter = StudentInput()
         self.last = np.zeros(27)
         self.hands = None
+
+    def motor_targets(self, desired, q, dq):
+        """Split the policy's virtual PD target into joint position and added torque."""
+        target = np.clip(desired, *self.limits)
+        # A virtual target outside travel requests extra PD effort. Fade that
+        # effort out over the final 0.05 rad of travel toward the stop.
+        extra = self.kp * (desired - target)
+        remaining = np.sign(extra) * (target - q)
+        extra *= np.clip(remaining / .05, 0., 1.)
+        pd = self.kp * (target - q) - self.kd * dq
+        low, high = self.torque_limits
+        # Limit the additional effort to the available torque in its direction.
+        lower = np.clip(low - pd, low, 0.)
+        upper = np.clip(high - pd, 0., high)
+        return target, np.clip(extra, lower, upper)
 
     def home_gravity(self, target):
         """Static inverse dynamics along the upright, externally supported ramp."""

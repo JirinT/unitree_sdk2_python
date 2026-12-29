@@ -31,7 +31,7 @@ python deploy_policy.py cwi "$POLICY" simulation --rehearse --ramp-seconds 4 --p
 
 Open Viser and type `ARM H1-2` at the controller prompt. The rehearsal uses loopback DDS, valid CRCs and the same startup routine as hardware. Virtual support releases on the first policy command. The simulator has no MotionSwitcher service. The ramp uses wall time, so the viewer may show less elapsed physics time. Restart both processes between trials.
 
-For immediate playback use `CWI_START=1` and omit `--rehearse`. This path bypasses the supported startup and hardware target clipping.
+For immediate playback use `CWI_START=1` and omit `--rehearse`. This uses the raw policy PD targets. Rehearsal and hardware bound position commands to joint travel and add the missing PD effort as feedforward torque. The correction fades over the final 0.05 rad toward a stop and uses the torque headroom estimated from the latest state and XML limits. Actual hardware effort depends on motor feedback and firmware.
 
 Use the 369-input student export. Teacher, height-conditioned student and training checkpoints are incompatible. The original YAML invocation is for legacy policies only and can release the hardware controller.
 
@@ -46,6 +46,8 @@ Close the simulator after testing. Stopping the controller with Ctrl+C removes t
 ## Offline check
 
 From the SDK directory with POLICY set, run `python check_cwi.py "$POLICY"` to exercise standing, reaching, walking and stopping without DDS.
+
+Add `--supported` to also check the supported controller's motor commands during a 40 cm reach, 0.4 m/s walk and stop. This offline check starts at home. Use the full rehearsal above to test the ramp.
 
 ## Supported H1-2 hardware commissioning
 

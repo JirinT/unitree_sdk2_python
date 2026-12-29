@@ -412,9 +412,8 @@ def run_cwi():
                         raise RuntimeError(f"Failed to settle at home. Max error {max(abs(q-student.home)):.3f} rad, max speed {max(abs(dq)):.3f} rad/s")
             if not ramping and now >= infer_at:
                 q, dq, imu = measured(state)
-                target = student.step(q, dq, imu.quaternion, imu.gyroscope, *controls.read())
-                if supported:
-                    target = np.clip(target, *student.limits)
+                desired = student.step(q, dq, imu.quaternion, imu.gyroscope, *controls.read())
+                target = desired
                 infer_at = max(infer_at + DT, now + DT / 2)
                 if not active:
                     if args.rehearse:
@@ -422,6 +421,14 @@ def run_cwi():
                     controls.activate()
                     print("CWI active. Ctrl+C stops control.", flush=True)
                 active = True
+            if active and supported:
+                # Refresh torque headroom at the command rate between policy ticks.
+                q, dq, _ = measured(state)
+                target, extra = student.motor_targets(desired, q, dq)
+                if not np.isfinite(extra).all():
+                    raise RuntimeError("Invalid policy torque")
+                for motor, torque in zip(cmd.motor_cmd, extra):
+                    motor.tau = float(torque)
             if controls.stop.is_set():
                 break
             if not np.isfinite(target).all() or time.monotonic() - stamp > .1:
